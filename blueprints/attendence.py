@@ -21,9 +21,7 @@ from modules.batch        import Batch
 attend_bp = Blueprint('attend_bp', __name__)
 
 
-# ══════════════════════════════════════════════════════════════════
 #  MANUAL ATTENDANCE
-# ══════════════════════════════════════════════════════════════════
 
 @attend_bp.route("/save", methods=["POST"])
 def api_save_attendance():
@@ -164,9 +162,7 @@ def api_get_reports():
         return jsonify({"error": str(e)}), 500
 
 
-# ══════════════════════════════════════════════════════════════════
 #  MULTI-SESSION BARCODE SCANNING
-# ══════════════════════════════════════════════════════════════════
 
 @attend_bp.route("/session/start", methods=["POST"])
 def api_start_session():

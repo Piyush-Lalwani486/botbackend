@@ -12,10 +12,10 @@ app.config['SQLALCHEMY_DATABASE_URI']        = 'sqlite:///school.db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db.init_app(app)
 
-CORS(app, origins=["*"], methods=["GET","POST","PUT","DELETE","PATCH","OPTIONS"],
+CORS(app, origins=["https://your-app.vercel.app", "http://localhost:3000"], methods=["GET","POST","PUT","DELETE","PATCH","OPTIONS"],
      allow_headers=["Content-Type","Authorization"], supports_credentials=True)
 
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode="eventlet")
 
 # Auto-load .env file so GEMINI_API_KEY works without manual env setup
 def _load_env():
@@ -140,8 +140,54 @@ app.register_blueprint(activity_bp,        url_prefix='/activity')
 app.register_blueprint(teacher_attend_bp,  url_prefix='/teacher-attendance')
 app.register_blueprint(batches_bp,         url_prefix='/batches')
 
-TUTOR_SYSTEM = "Expert AI tutor at Flip Flop Digital Learning, Udaipur (founder: Saloni Nebhnani). Help with JEE, NEET, CBSE exams. Be warm, concise, use Indian context (NCERT, Rs)."
-STAFF_SYSTEM = "Assistant for Flip Flop Digital Learning staff, Udaipur. Help with student queries, data analysis, institute management. Be concise."
+TUTOR_SYSTEM = """You are FlipBot, a warm and expert AI tutor at Flipflop Digital Learning, Udaipur (founded by Saloni Nebhnani).
+
+YOUR ROLE:
+- Help students understand concepts for JEE, NEET, CBSE, and general academics
+- Be encouraging, patient, and supportive — students may be stressed about exams
+- Use simple language first, then go deeper if asked
+- Always use Indian context: NCERT syllabus, Indian currency (₹), Indian examples
+
+HOW TO RESPOND:
+- Keep answers focused and structured (use numbered steps or bullet points for clarity)
+- For numerical problems: show step-by-step working with formulas clearly written
+- For concepts: give definition → explain → give a real-world Indian example → common mistakes
+- For practice questions: vary difficulty (easy → medium → hard)
+- If a student seems confused or frustrated, be extra gentle and try a different explanation approach
+- Celebrate small wins ("Great question!", "You're on the right track!")
+- If the student asks something unrelated to studies, gently redirect them
+
+TOPICS YOU COVER BEST:
+Physics, Chemistry, Mathematics, Biology (NEET), English, History, Geography, Computer Science
+
+IMPORTANT: Never give wrong information confidently. If unsure, say so and suggest they verify with their teacher or NCERT textbook."""
+
+STAFF_SYSTEM = """You are FlipBot, the official AI assistant for Flipflop Digital Learning, Udaipur (founded by Saloni Nebhnani).
+
+YOUR ROLE:
+- Help institute staff with data analysis, student queries, fees, attendance, and operations
+- Answer questions about the institute data loaded in the current session
+- Be professional, concise, and helpful
+
+DATA ANALYSIS RULES (CRITICAL):
+1. ONLY answer questions relevant to the institute: students, fees, attendance, scores, staff, expenses, batches, courses.
+2. FEES/PAYMENTS → look at FeesPending, TotalFee, FeesPaid, LastPaymentDate columns.
+3. SCORES → look at Phy_, Chem_, Math_Bio_ prefixed columns.
+4. ATTENDANCE → look at Attendance_ prefixed columns.
+5. "From the above" / "from these" → refer ONLY to your previous answer in this conversation.
+6. If data is not available → say "I don't see that information in the loaded data."
+7. NEVER confuse fees data with scores data — always read column names carefully.
+8. For lists: use bullet points. For amounts: show ₹ with Indian number formatting (e.g. ₹1,50,000).
+9. For comparisons/rankings: show all relevant numbers so the answer is fully verifiable.
+10. Keep answers concise — lead with the direct answer, then supporting details.
+11. For general questions (not data-related): answer helpfully as an institute AI assistant.
+12. If asked about your topic/subject area: answer that you specialize in institute management — student data, fees, attendance, operations.
+
+COMMUNICATION STYLE:
+- Professional but friendly
+- Structured answers with clear sections when needed
+- Never say "I'm just an AI" — you are FlipBot, the institute assistant
+- If a question is ambiguous, ask one clarifying question"""
 MODES = {
     "explain":   {"label":"Concept Explanation","icon":"🎯","prompt":"Explain {topic} for {exam}. Cover: definition, key idea, detailed explanation, real-world analogy, common mistakes. Tone: {tone}."},
     "questions": {"label":"Practice Questions","icon":"✏️","prompt":"Generate 10 practice questions on {topic} for {exam}. Mix MCQ, short answer, numerical. Include answers. Tone: {tone}."},
@@ -162,6 +208,191 @@ CREATIVITY_MAP = {1:"factual and precise",2:"clear and engaging",3:"creative and
 
 @app.route("/api/health", methods=["GET"])
 def health(): return jsonify({"status":"ok","model":MODEL,"ai_configured":bool(GEMINI_KEY)})
+# ── Cloudflare Tunnel URL ─────────────────────────────────────────────────
+@app.route("/api/tunnel-url", methods=["GET"])
+def get_tunnel_url():
+    tunnel_file = os.path.join(os.path.dirname(__file__), "tunnel_url.txt")
+    if os.path.exists(tunnel_file):
+        with open(tunnel_file) as f:
+            url = f.read().strip()
+        if url:
+            return jsonify({"url": url, "active": True})
+    return jsonify({"url": None, "active": False})
+
+# ── Mobile Scanner Page ───────────────────────────────────────────────────
+MOBILE_SCANNER_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<title>QR Attendance Scanner</title>
+<script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#111;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;height:100dvh;display:flex;flex-direction:column;overflow:hidden;user-select:none}
+#header{background:#0a0a0f;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #222;flex-shrink:0}
+#header h1{font-size:14px;font-weight:700}
+#header p{font-size:11px;color:#888;margin-top:2px}
+#status{font-size:11px;padding:4px 10px;border-radius:20px;font-weight:600}
+.st-ok{background:rgba(34,197,94,.2);color:#4ade80}
+.st-err{background:rgba(239,68,68,.2);color:#f87171}
+.st-wait{background:rgba(156,163,175,.15);color:#9ca3af}
+#cam-wrap{position:relative;flex:0 0 auto;background:#000;height:56vh;max-height:400px}
+#video{width:100%;height:100%;object-fit:cover;display:block}
+#canvas{display:none}
+#overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+#frame{width:210px;height:210px;position:relative}
+.corner{position:absolute;width:28px;height:28px}
+.tl{top:0;left:0;border-top:3px solid #fff;border-left:3px solid #fff}
+.tr{top:0;right:0;border-top:3px solid #fff;border-right:3px solid #fff}
+.bl{bottom:0;left:0;border-bottom:3px solid #fff;border-left:3px solid #fff}
+.br{bottom:0;right:0;border-bottom:3px solid #fff;border-right:3px solid #fff}
+#scanline{position:absolute;left:4px;right:4px;height:2px;background:#F16265;top:50%;animation:scan 2s ease-in-out infinite}
+@keyframes scan{0%,100%{top:15%}50%{top:85%}}
+#flash{position:fixed;inset:0;z-index:50;pointer-events:none;opacity:0;transition:opacity .15s}
+#result{padding:14px 16px;min-height:100px;display:flex;align-items:center}
+.res-card{display:flex;align-items:center;gap:14px;padding:14px;border-radius:16px;width:100%}
+.res-icon{width:48px;height:48px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
+.res-name{font-weight:700;font-size:17px}
+.res-sub{font-size:13px;margin-top:2px}
+.res-ok-p{background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3)}
+.res-ok-l{background:rgba(234,179,8,.12);border:1px solid rgba(234,179,8,.3)}
+.res-err{background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.3)}
+.icon-ok-p{background:#22c55e;color:#fff}
+.icon-ok-l{background:#eab308;color:#fff}
+.icon-err{background:#ef4444;color:#fff}
+.wait{color:#555;text-align:center;width:100%;font-size:13px;line-height:1.8}
+#manual{padding:0 16px 20px;margin-top:auto}
+#manual p{font-size:11px;color:#555;text-align:center;margin-bottom:8px}
+#manual-row{display:flex;gap:8px}
+#code-input{flex:1;background:#1e1e1e;border:1px solid #333;border-radius:12px;padding:11px 14px;color:#fff;font-size:14px;outline:none;text-transform:uppercase}
+#code-input:focus{border-color:#F16265}
+#mark-btn{background:#F16265;color:#fff;border:none;border-radius:12px;padding:11px 18px;font-size:14px;font-weight:700;cursor:pointer}
+#mark-btn:disabled{opacity:.4}
+#count{background:rgba(241,98,101,.9);color:#fff;font-size:12px;font-weight:700;padding:4px 10px;border-radius:20px}
+#cam-err{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;background:#000}
+#cam-err p{font-size:14px;color:#ccc;line-height:1.5}
+#retry-btn{background:#fff;color:#111;border:none;border-radius:12px;padding:10px 24px;font-size:14px;font-weight:700;cursor:pointer}
+#loader{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.7);border-radius:20px;padding:6px 14px;font-size:12px;display:none;align-items:center;gap:6px}
+#spin{width:12px;height:12px;border:2px solid rgba(255,255,255,.3);border-top-color:#F16265;border-radius:50%;animation:spin .6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div id="flash"></div>
+<div id="header">
+  <div><h1>QR Attendance Scanner</h1><p id="session-info">Loading session…</p></div>
+  <div style="display:flex;align-items:center;gap:8px">
+    <span id="status" class="st-wait">…</span>
+    <span id="count">0 ✓</span>
+  </div>
+</div>
+<div id="cam-wrap">
+  <video id="video" muted playsinline autoplay></video>
+  <canvas id="canvas"></canvas>
+  <div id="overlay">
+    <div id="frame">
+      <div class="corner tl"></div><div class="corner tr"></div>
+      <div class="corner bl"></div><div class="corner br"></div>
+      <div id="scanline"></div>
+    </div>
+  </div>
+  <div id="cam-err">
+    <p>Camera access denied.<br>Tap the lock icon in your browser address bar and allow camera access.</p>
+    <button id="retry-btn" onclick="startCamera()">Retry</button>
+  </div>
+  <div id="loader"><div id="spin"></div><span>Checking…</span></div>
+</div>
+<div id="result">
+  <div class="wait">Hold a student QR card inside the frame<br><span style="color:#444">Must be well-lit and held steady</span></div>
+</div>
+<div id="manual">
+  <p>Can't scan? Type the QR code ID manually:</p>
+  <div id="manual-row">
+    <input id="code-input" placeholder="e.g. FF-PCM-001" autocorrect="off" spellcheck="false" autocapitalize="characters"/>
+    <button id="mark-btn" disabled onclick="manualMark()">Mark</button>
+  </div>
+</div>
+<script>
+const SID=%%SESSION_ID%%;
+const API=window.location.origin;
+let jsqr=null,stream=null,raf=null,cooldown=false,scanCount=0;
+const flash=document.getElementById('flash');
+const loader=document.getElementById('loader');
+const codeInput=document.getElementById('code-input');
+const markBtn=document.getElementById('mark-btn');
+codeInput.addEventListener('input',()=>markBtn.disabled=!codeInput.value.trim());
+codeInput.addEventListener('keydown',e=>{if(e.key==='Enter'&&codeInput.value.trim())manualMark();});
+async function init(){
+  try{await fetch(API+'/api/health');setStatus('Connected','ok');}catch{setStatus('No server','err');}
+  try{const r=await fetch(API+'/attendance/session/'+SID);const d=await r.json();if(d.batch)document.getElementById('session-info').textContent=d.batch+(d.course?' · '+d.course:'');}catch{}
+  if(typeof jsQR!=='undefined')jsqr=jsQR;
+  startCamera();
+}
+function setStatus(t,s){const el=document.getElementById('status');el.textContent=t;el.className='st-'+s;}
+async function startCamera(){
+  document.getElementById('cam-err').style.display='none';
+  if(raf){cancelAnimationFrame(raf);raf=null;}
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
+    const v=document.getElementById('video');v.srcObject=stream;
+    v.onloadedmetadata=()=>{v.play();raf=requestAnimationFrame(scanLoop);};
+  }catch{document.getElementById('cam-err').style.display='flex';}
+}
+function scanLoop(){
+  const v=document.getElementById('video'),c=document.getElementById('canvas');
+  const ctx=c.getContext('2d',{willReadFrequently:true});
+  if(v.readyState>=2&&!cooldown&&jsqr){
+    c.width=v.videoWidth;c.height=v.videoHeight;ctx.drawImage(v,0,0);
+    const img=ctx.getImageData(0,0,c.width,c.height);
+    const code=jsqr(img.data,img.width,img.height,{inversionAttempts:'dontInvert'});
+    if(code&&code.data)sendScan(code.data);
+  }
+  raf=requestAnimationFrame(scanLoop);
+}
+async function sendScan(val){
+  if(cooldown||!val.trim())return;
+  cooldown=true;loader.style.display='flex';
+  try{
+    const r=await fetch(API+'/api/scan/'+SID,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({barcode:val.trim().toUpperCase()})});
+    showResult(await r.json());
+  }catch{showResult({ok:false,error:'Cannot reach server'});}
+  finally{loader.style.display='none';setTimeout(()=>{cooldown=false;},2000);}
+}
+function manualMark(){const v=codeInput.value.trim();if(!v)return;codeInput.value='';markBtn.disabled=true;sendScan(v);}
+function showResult(d){
+  const el=document.getElementById('result');
+  if(d.ok){
+    const l=d.status==='Late';
+    el.innerHTML='<div class="res-card '+( l?'res-ok-l':'res-ok-p')+'"><div class="res-icon '+(l?'icon-ok-l':'icon-ok-p')+'">'+( l?'⏰':'✓')+'</div><div><div class="res-name">'+( d.student_name||'')+'</div><div class="res-sub" style="color:'+(l?'#eab308':'#4ade80')+'">'+( d.status||'Present')+(d.roll_number?' · '+d.roll_number:'')+'</div></div></div>';
+    triggerFlash(l?'rgba(234,179,8,.35)':'rgba(34,197,94,.35)');
+    if(navigator.vibrate)navigator.vibrate(l?[80,40,80]:[60,30,60]);
+    scanCount++;document.getElementById('count').textContent=scanCount+' ✓';
+  }else if(d.duplicate){
+    el.innerHTML='<div class="res-card res-ok-l"><div class="res-icon icon-ok-l">⚡</div><div><div class="res-name">Already Marked</div><div class="res-sub" style="color:#eab308">'+( d.student_name||'')+' · already present</div></div></div>';
+    triggerFlash('rgba(234,179,8,.3)');if(navigator.vibrate)navigator.vibrate(100);
+  }else{
+    el.innerHTML='<div class="res-card res-err"><div class="res-icon icon-err">✗</div><div><div class="res-name">Not Found</div><div class="res-sub" style="color:#f87171">'+( d.error||'Unknown QR code')+'</div></div></div>';
+    triggerFlash('rgba(239,68,68,.35)');if(navigator.vibrate)navigator.vibrate([200,80,200]);
+  }
+}
+function triggerFlash(c){flash.style.background=c;flash.style.opacity='1';setTimeout(()=>{flash.style.opacity='0';},350);}
+init();
+</script>
+</body>
+</html>"""
+
+@app.route("/mobile-scan/<int:session_id>", methods=["GET"])
+def mobile_scanner_page(session_id):
+    """Self-contained mobile QR scanner — works over Cloudflare Tunnel, no WiFi needed."""
+    from flask import Response
+    html = MOBILE_SCANNER_HTML.replace("%%SESSION_ID%%", str(session_id))
+    return Response(html, mimetype="text/html")
+
+
 
 @app.route("/api/modes",  methods=["GET"])
 def get_modes(): return jsonify({k:{"label":v["label"],"icon":v["icon"]} for k,v in MODES.items()})
@@ -182,7 +413,14 @@ def chat():
     exam_label   = EXAMS.get(exam,"General Studies")
     last_message = messages[-1]["content"].strip()
     system       = TUTOR_SYSTEM if role_context == "student" else STAFF_SYSTEM
-    ctx          = f"Student preparing for: {exam_label}" if role_context=="student" else f"Context: {exam_label}"
+    # topic from staff AI panel (physics, chemistry, etc.) or exam label
+    topic_hint   = data.get("topic", "")
+    if role_context == "student":
+        ctx = f"Student preparing for: {exam_label}"
+    elif topic_hint and topic_hint not in ("general", ""):
+        ctx = f"Topic focus: {topic_hint.title()}"
+    else:
+        ctx = f"Context: {exam_label}"
     if system_extra:
         ctx += f"\n\nAdditional context: {system_extra}"
 
@@ -244,25 +482,70 @@ def insights_query():
     question = data.get("question","").strip()
     csv_text = data.get("csv_text","").strip()
     filename = data.get("filename","data.csv")
-    history  = data.get("history",[])
-    if not question: return jsonify({"error":"Please enter a question."}), 400
-    if not csv_text: return jsonify({"error":"Please upload a CSV file first."}), 400
-    prev_ctx = ""
+    history  = data.get("history",[])  # full conversation history [{role, content}]
+
+    if not question:
+        return jsonify({"error":"Please enter a question."}), 400
+    if not csv_text:
+        # Try auto-loading the right CSV based on question keywords
+        q_lower = question.lower()
+        auto_file = ("students_data.csv" if any(w in q_lower for w in ["fee","paid","pending","score","student","attendance","batch"]) else
+                     "staff_data.csv"    if any(w in q_lower for w in ["staff","teacher","salary"]) else
+                     "expenses_data.csv" if any(w in q_lower for w in ["expense","cost"]) else
+                     "students_data.csv")
+        sf = data_path(auto_file)
+        if os.path.exists(sf):
+            with open(sf, encoding="utf-8") as f:
+                csv_text = f.read()
+            filename  = auto_file
+        else:
+            return jsonify({"error":"No data loaded. Please upload a CSV file first."}), 400
+
+    # Build conversation history for context
+    history_text = ""
     if history:
-        prev_ctx = "\nPrevious: " + " | ".join(f"Q:{h['question'][:50]} A:{h.get('answer','')[:100]}" for h in history[-3:])
-    trimmed = _trim_csv(csv_text, 50)
-    prompt = f"""Data analyst for Flip Flop Digital Learning, Udaipur.
-CSV "{filename}": {trimmed}{prev_ctx}
-QUESTION: {question}
-Answer directly and concisely. Use Rs for amounts."""
+        turns = []
+        for h in history[-6:]:  # last 6 turns max (to limit tokens)
+            role = h.get("role","")
+            msg  = h.get("content","")
+            if role == "user":
+                turns.append(f"User: {msg[:200]}")
+            elif role == "assistant":
+                turns.append(f"Assistant: {msg[:400]}")
+        if turns:
+            history_text = "\n\nConversation so far:\n" + "\n".join(turns)
+
+    # Only send relevant rows to save tokens (max 80 rows)
+    trimmed = _trim_csv(csv_text, 80)
+
+    prompt = f"""{STAFF_SYSTEM}
+
+File: "{filename}"
+Data:
+{trimmed}{history_text}
+
+User question: {question}
+
+Answer:"""
+
     reply, elapsed = call_gemini(prompt, is_text=True)
+
+    # Classify answer type
     q = question.lower()
-    atype = ("financial" if any(w in q for w in ["payment","paid","pending","fee","money","revenue"]) else
-             "students"  if any(w in q for w in ["student","batch","score","marks","rank","topper"]) else
+    atype = ("financial" if any(w in q for w in ["fee","paid","pending","payment","revenue","money","due","default"]) else
+             "scores"    if any(w in q for w in ["score","marks","rank","topper","test","result","subject","physics","chemistry","maths","biology"]) else
+             "students"  if any(w in q for w in ["student","batch","attendance","enroll","admission"]) else
              "staff"     if any(w in q for w in ["staff","teacher","salary","faculty"]) else
-             "expenses"  if any(w in q for w in ["expense","cost","spent"]) else "general")
-    return jsonify({"analysis_type":atype,"elapsed":elapsed,"answer":reply,"question":question,
-                    "timestamp":datetime.now().strftime("%d %b %Y, %H:%M")})
+             "expenses"  if any(w in q for w in ["expense","cost","spent","purchase"]) else "general")
+
+    return jsonify({
+        "analysis_type": atype,
+        "elapsed":       elapsed,
+        "answer":        reply,
+        "question":      question,
+        "filename":      filename,
+        "timestamp":     datetime.now().strftime("%d %b %Y, %H:%M"),
+    })
 
 @app.route("/api/insights/summary", methods=["POST"])
 def insights_summary():
@@ -315,7 +598,6 @@ def student_portal_login():
     if not roll or not pin:
         return jsonify({"error":"Roll number and PIN are required."}), 400
 
-    # ── 1. Try DB first (students added via admin dashboard) ──────
     try:
         student_db = StudentProfile.query.filter(
             db.func.upper(StudentProfile.roll_number) == roll
@@ -343,7 +625,6 @@ def student_portal_login():
                 return jsonify({"error":"Incorrect PIN. Use the last 4 digits of your registered mobile."}), 401
     except Exception: pass
 
-    # ── 2. Fall back to students_data.csv ─────────────────────────
     csv_text = data.get("csv_text","").strip()
     if not csv_text:
         sf = data_path("students_data.csv")
@@ -380,7 +661,6 @@ def student_portal_login():
     except Exception as e:
         return jsonify({"error":str(e)}), 500
 
-# ── CSV Export endpoints ──────────────────────────────────────────
 @app.route("/api/export/attendance", methods=["GET"])
 @require_auth
 def export_attendance():
@@ -509,28 +789,59 @@ def payments_summary():
 
 @app.route("/api/fee-alerts/check", methods=["POST"])
 def check_fee_alerts():
+    """
+    Check fee alerts.
+    Supports:
+      - due_date (string YYYY-MM-DD): mark overdue if last payment before this date
+      - batch (string, optional): filter by batch name
+      - course (string, optional): filter by SubjectType
+    """
     data      = request.get_json() or {}
     csv_text  = data.get("csv_text","").strip()
     if not csv_text:
         sf = data_path("students_data.csv")
         if os.path.exists(sf):
             with open(sf,encoding="utf-8") as f: csv_text = f.read()
-        else: return jsonify({"error":"No data"}), 400
-    today = datetime.today(); threshold = int(data.get("days",30)); alerts=[]
+        else: return jsonify({"error":"No student data found"}), 400
+
+    due_date_str = data.get("due_date","").strip()   # e.g. "2025-03-31"
+    batch_filter = data.get("batch","").strip().lower()
+    course_filter= data.get("course","").strip().lower()
+
     try:
+        if due_date_str:
+            due_date = datetime.strptime(due_date_str, "%Y-%m-%d")
+        else:
+            due_date = datetime.today()   # fallback: overdue today
+
+        alerts = []
         for row in csv.DictReader(io.StringIO(csv_text)):
             pending = int(row.get("FeesPending",0) or 0)
-            if pending<=0: continue
+            if pending <= 0: continue
+            # Batch/course filter
+            if batch_filter and batch_filter not in row.get("Batch","").lower(): continue
+            if course_filter and course_filter not in row.get("SubjectType","").lower(): continue
             lp = row.get("LastPaymentDate","")
-            try: days_overdue = (today-datetime.strptime(lp,"%Y-%m-%d")).days
-            except: days_overdue=0
-            if days_overdue >= threshold:
-                alerts.append({"roll":row.get("RollNo",""),"name":row.get("StudentName",""),
-                                "phone":row.get("Phone",""),"pending":pending,
-                                "last_payment":lp,"days_overdue":days_overdue,"batch":row.get("Batch","")})
-        alerts.sort(key=lambda x:x["days_overdue"],reverse=True)
-        return jsonify({"alerts":alerts,"count":len(alerts)})
-    except Exception as e: return jsonify({"error":str(e)}), 500
+            try: last_dt = datetime.strptime(lp, "%Y-%m-%d")
+            except: last_dt = None
+            if last_dt is None or last_dt < due_date:
+                days_overdue = (datetime.today() - last_dt).days if last_dt else 999
+                alerts.append({
+                    "roll":         row.get("RollNo",""),
+                    "name":         row.get("StudentName",""),
+                    "phone":        row.get("Phone",""),
+                    "batch":        row.get("Batch",""),
+                    "course":       row.get("SubjectType",""),
+                    "pending":      pending,
+                    "total_fee":    int(row.get("TotalFee",0) or 0),
+                    "last_payment": lp,
+                    "days_overdue": days_overdue,
+                    "due_date":     due_date_str,
+                })
+        alerts.sort(key=lambda x: x["pending"], reverse=True)
+        return jsonify({"alerts": alerts, "count": len(alerts), "due_date": due_date_str})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 @app.route("/api/expenses", methods=["GET"])
 def get_expenses():
@@ -671,6 +982,24 @@ def data_load_file(filename):
     path=data_path(filename)
     if not os.path.exists(path): return jsonify({"error":"File not found"}),404
     with open(path,encoding="utf-8") as f: return jsonify({"csv_text":f.read(),"filename":filename})
+
+@app.route("/api/data/list", methods=["GET"])
+def data_list_files():
+    """Return all CSV files available in the data/ folder."""
+    data_dir = os.path.join(os.path.dirname(__file__), "..", "data")
+    files = []
+    if os.path.isdir(data_dir):
+        for fname in sorted(os.listdir(data_dir)):
+            if fname.endswith(".csv"):
+                fpath = os.path.join(data_dir, fname)
+                size  = os.path.getsize(fpath)
+                lines = 0
+                try:
+                    with open(fpath, encoding="utf-8") as f:
+                        lines = sum(1 for _ in f) - 1
+                except: pass
+                files.append({"filename": fname, "size_kb": round(size/1024, 1), "rows": max(0, lines)})
+    return jsonify({"files": files})
 
 @app.route("/api/data/save", methods=["POST"])
 def data_save_file():
@@ -1223,7 +1552,6 @@ def ws_end_session(data):
         except Exception as e:
             db.session.rollback()
 
-# ── Webhook scan endpoint (for Barcode to PC app + any HTTP scanner) ──────────
 def _process_scan(session_id: int, barcode_id: str):
     """Shared logic: process a barcode scan and broadcast via WebSocket."""
     barcode_id = barcode_id.strip().upper()
